@@ -52,6 +52,13 @@ internal sealed unsafe class Travel : IDisposable
     private Place? _preShard;          // the shard to walk to (null = no such first leg)
     private uint _preShardThen;        // the shard to take the aethernet to from there
     private Vector2? _preShardArrival; // where that aethernet hop lands
+    // A zone you can't teleport to: through the walking exits of the zones in between (after a teleport, or from here).
+    private readonly Queue<ZoneExit> _exitPlan = new();
+    private ZoneExit? _crossing;       // the exit being walked to (null = none)
+    private long _crossStarted;        // when the step through the zone line began
+    private static ZoneLinks? _zoneLinks;
+    private const float CrossSeconds = 4f; // the loading screen when changing zones
+    private const int MaxExitHops = 3;
     private Vector2? _shardArrival;
     private bool _endOnArrival;    // shard trips: done once we're there
     private readonly Stopwatch _tripTime = new();
@@ -190,7 +197,7 @@ internal sealed unsafe class Travel : IDisposable
         if (route == null)
         {
             Plugin.Chat.PrintError(Plugin.IsPluginLoaded("Lifestream")
-                ? "Beeline: no attuned aetheryte in that zone."
+                ? "Beeline: no way there: no attuned aetheryte in that zone or in a zone next to it."
                 : "Beeline: Lifestream is needed to go to another zone.");
             return;
         }
@@ -198,7 +205,8 @@ internal sealed unsafe class Travel : IDisposable
         Plugin.Info($"{Plugin.Tag} Travel to ({mapCoords.X:0.0}, {mapCoords.Y:0.0}) \"{Plugin.Redact(tooltip)}\" in territory {territory}: {route.Value.Describe}");
         var r = route.Value;
 #if DEVTOOLS
-        _testRoute = r.ThenShard != 0 ? "teleport+aethernet" : r.Describe.StartsWith("walk to") ? "walk+aethernet" : r.FirstHop switch { Hop.Teleport => "teleport", Hop.Aethernet => "aethernet", _ => "direct" };
+        _testRoute = r.ThenShard != 0 ? "teleport+aethernet" : r.Describe.StartsWith("walk to") ? "walk+aethernet"
+                   : r.Describe.Contains("through the exit") ? (r.FirstHop == Hop.Teleport ? "teleport+exits" : "exits") : r.FirstHop switch { Hop.Teleport => "teleport", Hop.Aethernet => "aethernet", _ => "direct" };
         _testMarker = marker?.Label ?? "";
 #endif
         _tripEstimate = r.Cost;
@@ -305,6 +313,9 @@ internal sealed unsafe class Travel : IDisposable
         _toldMuted = false;
         _muteJumpToastsUntil = 0;
         _preShard = null;
+        _exitPlan.Clear();
+        _crossing = null;
+        _crossStarted = 0;
         HideTimer();
         var wasActive = _phase != Phase.None;
         if (wasActive)
@@ -461,6 +472,103 @@ internal sealed unsafe class Travel : IDisposable
     private enum Hop { None, Teleport, Aethernet }
     private enum MoveMode { Run, Peloton, Sprint, Jog, Ride, Fly }
 
+    private void AddExitRoutes(List<Route> routes, Places places, UIState* ui, uint territory, Vector2 target, Vector2 here, uint current, bool mounted)
+    {
+        try { _zoneLinks ??= new ZoneLinks(); }
+        catch (Exception e) { Plugin.Log.Warning($"{Plugin.Tag} Could not read the zone exits: {e.Message}"); return; }
+        var links = _zoneLinks;
+        var reaching = links.Reaching(territory, MaxExitHops);
+
+        // From where you are.
+        if (reaching.Contains(current) && ExitChain(links, current, here, territory, target, mounted) is { } fromHere)
+        {
+            var plan = fromHere.Exits;
+            routes.Add(new Route(fromHere.Seconds, $"through {Via(plan)}", null, () =>
+            {
+                StartExitPlan(plan);
+                _territory = current;
+                return true;
+            }, Hop.None));
+        }
+
+        // After a teleport to an attuned aetheryte of a nearby zone (not the spot's zone: that's the plain teleport).
+        if (!Plugin.IsPluginLoaded("Lifestream") || ui == null)
+            return;
+        foreach (var zone in reaching)
+        {
+            if (zone == territory || zone == current && !Config.SameMapTeleport)
+                continue;
+            foreach (var a in places.InTerritory(zone))
+            {
+                if (!a.IsMain || a.Residential || a.Position is not { } apos || !ui->IsAetheryteUnlocked(a.Id))
+                    continue;
+                if (ExitChain(links, zone, apos, territory, target, mounted: false) is not { } chain)
+                    continue;
+                var id = a.Id;
+                var plan = chain.Exits;
+                var aZone = a.Territory;
+                routes.Add(new Route(Config.TeleportSeconds + chain.Seconds, $"teleport to {a.Name}, then through {Via(plan)}", apos, () =>
+                {
+                    if (!_p.Ipc.TeleportTo(id))
+                        return false;
+                    StartExitPlan(plan);
+                    _territory = aZone;
+                    return true;
+                }, Hop.Teleport));
+            }
+        }
+    }
+
+    private static string Via(List<ZoneExit> plan) => string.Join(", ", plan.Select(e => $"the exit to {e.ToName}"));
+
+    private void StartExitPlan(List<ZoneExit> plan)
+    {
+        _exitPlan.Clear();
+        foreach (var e in plan)
+            _exitPlan.Enqueue(e);
+        _crossing = null;
+    }
+
+    /// <summary>
+    /// Quickest chain of walking exits from a spot of one zone to the target spot of another (at most a few zones), with
+    /// its time: each leg to the next exit, the loading screen, and the last leg to the spot. Where you come out in the
+    /// next zone isn't known exactly (a zone can have several exits back), so the closest one counts.
+    /// </summary>
+    private (float Seconds, List<ZoneExit> Exits)? ExitChain(ZoneLinks links, uint from, Vector2 start, uint to, Vector2 target, bool mounted)
+    {
+        (float, List<ZoneExit>)? best = null;
+        void Walk(uint zone, Vector2 pos, float seconds, List<ZoneExit> path, bool onMount)
+        {
+            if (best is { } b && seconds >= b.Item1)
+                return;
+            if (zone == to)
+            {
+                var total = seconds + LegSeconds(Vector2.Distance(pos, target), zone, onMount);
+                if (best is not { } b2 || total < b2.Item1)
+                    best = (total, [.. path]);
+                return;
+            }
+            if (path.Count >= MaxExitHops)
+                return;
+            foreach (var exit in links.From(zone))
+            {
+                if (path.Any(e => e.FromTerritory == exit.ToTerritory))
+                    continue; // no going back
+                var leg = seconds + LegSeconds(Vector2.Distance(pos, exit.Pos), zone, onMount) + CrossSeconds;
+                var back = links.From(exit.ToTerritory).Where(e => e.ToTerritory == zone).ToList();
+                path.Add(exit);
+                if (back.Count == 0)
+                    Walk(exit.ToTerritory, exit.Pos, leg, path, false); // unknown landing spot: rough guess
+                else
+                    foreach (var arrival in back)
+                        Walk(exit.ToTerritory, arrival.Pos, leg, path, false);
+                path.RemoveAt(path.Count - 1);
+            }
+        }
+        Walk(from, start, 0f, [], mounted);
+        return best;
+    }
+
     /// <summary>The unlocked shard of a city's aethernet nearest to you, on the map you're on (null if none).</summary>
     private static Place? NearestShard(Places places, byte group, uint territory, Vector2 here, UIState* ui, uint exceptId)
         => places.InTerritory(territory)
@@ -555,6 +663,12 @@ internal sealed unsafe class Travel : IDisposable
         }
 
         _legAfterHop = false;
+
+        // The spot's zone through walking exits: from here, or after a teleport to a nearby zone you can teleport to.
+        // Needed for zones you haven't attuned to yet; also used whenever it's simply quicker.
+        if (territory != current)
+            AddExitRoutes(routes, places, ui, territory, target, here, current, mounted);
+
         if (routes.Count == 0)
             return null;
         if (Plugin.Config_LogPresses)
@@ -1167,6 +1281,17 @@ internal sealed unsafe class Travel : IDisposable
             case Phase.Arriving:
             {
                 if (_phaseTime.Elapsed.TotalSeconds > 60) { Cancel("timed out while teleporting"); return; }
+                if (_crossStarted != 0 && Plugin.ClientState.TerritoryType != _territory && !c[ConditionFlag.BetweenAreas]
+                    && Environment.TickCount64 - _crossStarted > 12000)
+                {
+                    Cancel("failed: couldn't get through the zone exit");
+                    return;
+                }
+                if (_crossStarted != 0 && Plugin.ClientState.TerritoryType == _territory)
+                {
+                    _crossStarted = 0;
+                    try { _p.Ipc.NavStop(); } catch { /* vnavmesh gone */ }
+                }
                 bool lsBusy;
                 try { lsBusy = _p.Ipc.LifestreamBusy(); } catch { lsBusy = false; }
                 if (busy || lsBusy || (_arrival != null && _phaseTime.Elapsed.TotalSeconds < 1) || Plugin.ClientState.TerritoryType != _territory)
@@ -1224,6 +1349,29 @@ internal sealed unsafe class Travel : IDisposable
                     Plugin.Info($"{Plugin.Tag} Walking to {preShard.Name} for the aethernet");
                     StartMoving(player, to, 4f, false, mountToShard);
                     try { SendMove(false); }
+                    catch { Cancel("failed: vnavmesh is not available"); return; }
+                    SetPhase(Phase.Moving);
+                    return;
+                }
+                // Next walking exit of the zone you're in (a zone you can't teleport to, on the way).
+                if (_exitPlan.Count > 0 && _exitPlan.Peek().FromTerritory == here && player != null)
+                {
+                    var exit = _exitPlan.Dequeue();
+                    _crossing = exit;
+                    Vector3 exitSpot;
+                    try
+                    {
+                        exitSpot = _p.Ipc.NavGroundAt(exit.Pos.X, exit.Pos.Y, 10, player.Position.Y + 40)
+                                   ?? _p.Ipc.NavGroundAt(exit.Pos.X, exit.Pos.Y, 25)
+                                   ?? new Vector3(exit.Pos.X, player.Position.Y, exit.Pos.Y);
+                    }
+                    catch { Cancel("failed: vnavmesh is not available"); return; }
+                    var exitMount = Config.AutoMount && !c[ConditionFlag.Mounted] && !c[ConditionFlag.RidingPillion] && !c[ConditionFlag.InCombat]
+                                    && CanMount(here) && MountIsFaster(Vector2.Distance(Flat(player.Position), exit.Pos), here);
+                    var exitFly = Config.AllowFlying && CanFly(here) && (c[ConditionFlag.Mounted] || exitMount);
+                    Plugin.Info($"{Plugin.Tag} Heading for the exit to {exit.ToName}");
+                    StartMoving(player, exitSpot, 0, exitFly, exitMount);
+                    try { SendMove(exitFly); }
                     catch { Cancel("failed: vnavmesh is not available"); return; }
                     SetPhase(Phase.Moving);
                     return;
@@ -1478,7 +1626,7 @@ internal sealed unsafe class Travel : IDisposable
                     return;
                 // The quest's exact marker showed up after arriving (height, NPC): re-route there (the right floor).
                 // (Not while walking to a shard for the aethernet: that first leg must reach the shard.)
-                if (moving && !_refined && _preShard == null && player != null && Environment.TickCount64 >= _refineAt)
+                if (moving && !_refined && _preShard == null && _crossing == null && player != null && Environment.TickCount64 >= _refineAt)
                 {
                     _refineAt = Environment.TickCount64 + 1000;
                     if (RefineMarker(Plugin.ClientState.TerritoryType))
@@ -1500,7 +1648,7 @@ internal sealed unsafe class Travel : IDisposable
                 }
                 // A quest marker without an object id: look for its object/NPC on the way, once a second, and head
                 // straight for it as soon as the game has loaded it (instead of going to the marker first).
-                if (moving && !_approached && _dataId == 0 && _preShard == null && player != null && Environment.TickCount64 >= _questScanAt)
+                if (moving && !_approached && _dataId == 0 && _preShard == null && _crossing == null && player != null && Environment.TickCount64 >= _questScanAt)
                 {
                     _questScanAt = Environment.TickCount64 + 1000;
                     if (QuestObjectInArea() is { } early)
@@ -1514,6 +1662,26 @@ internal sealed unsafe class Travel : IDisposable
                         SetPhase(Phase.Moving);
                         return;
                     }
+                }
+                if (!moving && _phaseTime.Elapsed.TotalSeconds > 1.5 && _crossing is { } crossing && player != null)
+                {
+                    // At the exit: keep going the same way through the zone line (it's at the edge of the walkable
+                    // ground, so a straight step), then wait for the next zone.
+                    var from = Flat(player.Position);
+                    var dir = crossing.Pos - _moveStart;
+                    if (dir.LengthSquared() < 1f)
+                        dir = crossing.Pos - from;
+                    dir = dir.LengthSquared() < 0.01f ? new Vector2(0, 1) : Vector2.Normalize(dir);
+                    var beyond = new Vector3(from.X + dir.X * 30f, player.Position.Y, from.Y + dir.Y * 30f);
+                    Plugin.Info($"{Plugin.Tag} At the exit: crossing into {crossing.ToName}");
+                    try { _p.Ipc.NavFollow([beyond], c[ConditionFlag.InFlight]); } catch { /* vnavmesh gone */ }
+                    _crossing = null;
+                    _crossStarted = Environment.TickCount64;
+                    _territory = crossing.ToTerritory;
+                    _arrival = null;
+                    _hop = Hop.None;
+                    SetPhase(Phase.Arriving);
+                    return;
                 }
                 if (!moving && _phaseTime.Elapsed.TotalSeconds > 1.5 && _preShard != null)
                 {

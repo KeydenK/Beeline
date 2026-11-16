@@ -24,7 +24,7 @@ It's made for controllers, and works just as well with a mouse or a keyboard key
 - **One button, everything on the map:**
   - **On an aethernet shard:** you go there the quickest way: straight there, walking to the nearest shard of that city and taking the aethernet, or teleporting and taking the aethernet from there.
   - **On a main aetheryte:** the game itself teleports you there (as it always does on a click), so Beeline stays out of the way.
-  - **Anywhere else, in any zone:** Beeline compares going there directly, taking the aethernet, and teleporting to the aetheryte (or shard) closest to the spot, and picks the quickest. Then it:
+  - **Anywhere else, in any zone:** Beeline compares going there directly, taking the aethernet, teleporting to the aetheryte (or shard) closest to the spot, and going through the zone exits from a nearby zone (so zones you haven't attuned to yet work too), and picks the quickest. Then it:
     - summons a mount on the way when that's faster than staying on foot (your favourite mount or a roulette, while you keep moving),
     - flies if you have the zone's aether currents,
     - on foot, uses **Sprint** when it's ready (you then keep **Jog** until you change map, mount up or fight), otherwise keeps **Peloton** up if your job has it,
@@ -193,8 +193,8 @@ That's the safe distance, so you don't pull them by accident (20 yalms by defaul
 **I got "move the map cursor a little".**
 The game only updates the cursor position once you move it, so right after the map opens it's still the old one. Nudge the cursor and press again. Quest markers named under the cursor work without moving it.
 
-**I got "no attuned aetheryte in that zone".**
-Beeline only uses aetherytes you've attuned to. Attune to one in that zone, or go there yourself once.
+**I got "no way there: no attuned aetheryte in that zone or in a zone next to it".**
+Beeline goes through walking zone exits, up to three zones away from one you can teleport to (or from where you are). Attune to an aetheryte closer to the spot, or go there yourself once.
 
 **Does it work in my own zone without Lifestream?**
 Yes. Without Lifestream, Beeline can still take you anywhere in the zone you're in. It just can't teleport or use the aethernet.
