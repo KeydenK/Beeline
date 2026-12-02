@@ -1,0 +1,152 @@
+{
+  "name": "Beeline: trip to another zone through its walking exit, both ways (Tuliyollal <-> Kozama'uka)",
+  "steps": [
+    {
+      "assert": "zone:1185 && near:-290,100,40",
+      "msg": "precondition: in Tuliyollal near its exit to Kozama'uka (see README.md)"
+    },
+    {
+      "cmd": "/beeline stop"
+    },
+    {
+      "do": "dismount"
+    },
+    {
+      "waitFor": "event:dismount (done|FAILED)",
+      "timeout": 45000,
+      "msg": "on foot before the test"
+    },
+    {
+      "mark": "Tuliyollal -> Kozama'uka through the exit"
+    },
+    {
+      "do": "map close"
+    },
+    {
+      "waitFor": "!window:AreaMap",
+      "timeout": 2000
+    },
+    {
+      "wait": 500
+    },
+    {
+      "do": "map 858"
+    },
+    {
+      "waitFor": "window:AreaMap",
+      "timeout": 3000,
+      "msg": "the map of the other zone (858) should open"
+    },
+    {
+      "wait": 1500
+    },
+    {
+      "do": "mapclick -250 -780 Left ctrl"
+    },
+    {
+      "waitFor": "probe:Beeline:^trip=on",
+      "timeout": 15000,
+      "msg": "the trip should start"
+    },
+    {
+      "assert": "probe:Beeline:route=exits",
+      "msg": "the quickest way is through the exit to Kozama'uka"
+    },
+    {
+      "waitFor": "zone:1188",
+      "timeout": 45000,
+      "msg": "it should cross the zone line"
+    },
+    {
+      "waitFor": "probe:Beeline:^trip=off",
+      "timeout": 60000,
+      "msg": "the trip should end"
+    },
+    {
+      "assert": "probe:Beeline:last=arrived",
+      "msg": "it should end by arriving (not 'no path' after crossing early)"
+    },
+    {
+      "assert": "near:-250,-780,14",
+      "msg": "you should be at the clicked spot"
+    },
+    {
+      "do": "map close"
+    },
+    {
+      "do": "dismount"
+    },
+    {
+      "waitFor": "event:dismount (done|FAILED)",
+      "timeout": 45000
+    },
+    {
+      "mark": "back: Kozama'uka -> Tuliyollal (flies toward the exit; the zone line comes before the exit marker)"
+    },
+    {
+      "do": "map close"
+    },
+    {
+      "waitFor": "!window:AreaMap",
+      "timeout": 2000
+    },
+    {
+      "wait": 500
+    },
+    {
+      "do": "map 855"
+    },
+    {
+      "waitFor": "window:AreaMap",
+      "timeout": 3000,
+      "msg": "the map of the other zone (855) should open"
+    },
+    {
+      "wait": 1500
+    },
+    {
+      "do": "mapclick -290 100 Left ctrl"
+    },
+    {
+      "waitFor": "probe:Beeline:^trip=on",
+      "timeout": 15000,
+      "msg": "the trip should start"
+    },
+    {
+      "assert": "probe:Beeline:route=exits",
+      "msg": "the quickest way is back through the exit to Tuliyollal"
+    },
+    {
+      "waitFor": "zone:1185",
+      "timeout": 45000,
+      "msg": "it should cross the zone line"
+    },
+    {
+      "waitFor": "probe:Beeline:^trip=off",
+      "timeout": 60000,
+      "msg": "the trip should end"
+    },
+    {
+      "assert": "probe:Beeline:last=arrived",
+      "msg": "it should end by arriving (not 'no path' after crossing early)"
+    },
+    {
+      "assert": "near:-290,100,14",
+      "msg": "you should be at the clicked spot"
+    },
+    {
+      "do": "map close"
+    },
+    {
+      "do": "dismount"
+    },
+    {
+      "waitFor": "event:dismount (done|FAILED)",
+      "timeout": 45000
+    },
+    {
+      "assert": "!event:\\[ERR\\] \\[Beeline\\]",
+      "msg": "no errors from Beeline"
+    }
+  ]
+}

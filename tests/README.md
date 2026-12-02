@@ -108,3 +108,5 @@ Beeline ever picks a teleport there, the assert fails, but the teleport still ha
 - **Trip timer in the server info bar**: off by default; turn it on in the settings and watch the info bar
   (the probe's `t` / `est` give the numbers).
 - **Housing district aethernet**: needs a housing district.
+
+- **Zone exits** have their own folder, `tests/zone-exit/` (starts in Tuliyollal near the Kozama'uka exit; see its README).

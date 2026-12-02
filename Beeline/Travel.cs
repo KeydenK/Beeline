@@ -1257,6 +1257,26 @@ internal sealed unsafe class Travel : IDisposable
         _tickTime.Restart();
         UpdateTimer(player);
 
+        // Heading for a zone exit: the zone line is often crossed before the exit's map marker is reached. A loading
+        // screen on the way is the crossing; once in the exit's zone, go on from there.
+        if (_crossing is { } crossed && _phase == Phase.Moving)
+        {
+            if (c[ConditionFlag.BetweenAreas] || c[ConditionFlag.BetweenAreas51] || player == null)
+                return;
+            if (Plugin.ClientState.TerritoryType == crossed.ToTerritory)
+            {
+                Plugin.Info($"{Plugin.Tag} Crossed into {crossed.ToName} on the way to the exit");
+                try { _p.Ipc.NavStop(); } catch { /* vnavmesh gone */ }
+                _crossing = null;
+                _crossStarted = 0;
+                _territory = crossed.ToTerritory;
+                _arrival = null;
+                _hop = Hop.None;
+                SetPhase(Phase.Arriving);
+                return;
+            }
+        }
+
         // After arriving: a zone change (duty, manual teleport, logout) ends the trip.
         if (_phase != Phase.Arriving && !c[ConditionFlag.BetweenAreas] && !c[ConditionFlag.BetweenAreas51]
             && Plugin.ClientState.TerritoryType != _territory)
